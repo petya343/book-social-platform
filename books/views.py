@@ -1,6 +1,7 @@
 import json
 import urllib
 from urllib import request
+from urllib.parse import quote_plus
 
 from django.db.models import Q, Count, Avg
 from django.shortcuts import render, get_object_or_404
@@ -61,7 +62,7 @@ def _ol_fetch(url):
     with urllib.request.urlopen(req, timeout=5) as response:
         return json.loads(response.read().decode())
 
-class OpenLibrarySearchView(APIView):
+class OpenLibraryIsbnSearchView(APIView):
 
     def get(self, request, isbn):
         try:
@@ -83,6 +84,91 @@ class OpenLibrarySearchView(APIView):
             'already_imported': Book.objects.filter(isbn=isbn).exists()
         })
 
+def get_isbn(searched):
+    isbn = searched.replace(' ', '').replace('-', '')
+    if isbn.isdigit() and len(isbn) in (10, 13):
+        return isbn
+
+    return None
+
+def get_url(searched):
+
+    if isbn:=get_isbn(searched):
+        return f'https://openlibrary.org/isbn/{isbn}.json'
+
+    genres = [
+        'fantasy',
+        'romance',
+        'horror',
+        'mystery',
+        'science fiction',
+        'thriller',
+        'historical fiction'
+    ]
+
+    searched_genres = [genre.strip().lower() for genre in searched.split(',')]
+    genres_field = ''
+    if all(genre in genres for genre in searched_genres):
+        genres_field = ' AND '.join(f'subject:{genre}' for genre in searched_genres)
+
+    if genres_field:
+        return f'https://openlibrary.org/search.json?q={quote_plus(genres_field)}'
+
+    return f'https://openlibrary.org/search.json?q={searched.replace(' ', '+')}'
+
+
+class OpenLibrarySearchView(APIView):
+
+    def get(self, request, searched):
+
+        if not searched:
+            return Response({'detail': 'No search term'}, status=status.HTTP_400_BAD_REQUEST)
+
+        # try:
+        #     data = _ol_fetch(f'https://openlibrary.org/search.json?q={searched.replace(' ', '+')})')
+        # except Exception:
+        #     return Response({'detail': 'Not found'}, status=status.HTTP_404_NOT_FOUND)
+
+        try:
+            data = _ol_fetch(get_url(searched))
+        except Exception:
+            return Response({'detail': 'Not found'}, status=status.HTTP_404_NOT_FOUND)
+
+        result = []
+
+        if isbn:=get_isbn(searched):
+
+            description = data.get('description', '')
+
+            if isinstance(description, dict):
+                description = description.get('value', '')
+
+            return Response({
+                'title': data.get('title', ''),
+                'author': data.get('author', ''),
+                'isbn': isbn,
+                'description': description,
+                'publish_date': data.get('publish_date', ''),
+                'already_imported': Book.objects.filter(isbn=isbn).exists()
+            })
+
+        for book in data.get('docs', []):
+            isbn = book.get('isbn', '')
+
+            result.append({
+                'title': book.get('title', ''),
+                'author': book.get('author_name', ''),
+                'isbn': isbn,
+                'cover': book.get('cover_i', ''),
+                'description': book.get('description', ''),
+                'publish_date': book.get('first_publish_year', ''),
+                'already_imported': Book.objects.filter(isbn=isbn).exists() if isbn else False
+            })
+
+        return Response({
+            'total': data.get('numFound', 0),
+            'results': result
+        })
 
 
 # class ActivityFeedView(generics.ListAPIView):
